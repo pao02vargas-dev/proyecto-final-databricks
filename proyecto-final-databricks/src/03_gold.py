@@ -92,19 +92,39 @@ print("[OK] Regla 2 aplicada: total_ventas NOT NULL (rechazado por el motor).")
 
 # Regla 3 (CHECK): un monto total negativo es imposible en ventas: sería un
 # reintento mal cargado o un error de signo. CHECK lo bloquea para siempre.
-spark.sql(f"""
-    ALTER TABLE {TABLA_GOLD}
-    ADD CONSTRAINT chk_total_ventas_positivo CHECK (total_ventas >= 0)
-""")
-print("[OK] Regla 3 aplicada: CHECK total_ventas >= 0.")
+# LIMITACIÓN DE LA PLATAFORMA: Delta NO permite CHECK y Row Filter en la
+# MISMA tabla. Cuando 04 ya activó la seguridad de fila, el CREATE OR REPLACE
+# de esta tabla CONSERVA el filtro y estos CHECK no se pueden re-agregar
+# (ROW_LEVEL_SECURITY_CHECK_CONSTRAINT_UNSUPPORTED): la calidad quedó
+# demostrada en la corrida donde la tabla NACIÓ con sus reglas.
+try:
+    spark.sql(f"""
+        ALTER TABLE {TABLA_GOLD}
+        ADD CONSTRAINT chk_total_ventas_positivo CHECK (total_ventas >= 0)
+    """)
+    print("[OK] Regla 3 aplicada: CHECK total_ventas >= 0.")
+except Exception as error:
+    if "ROW_LEVEL_SECURITY" in str(error):
+        print("[AVISO] Regla 3 (CHECK) NO re-aplicable: el Row Filter de 04 está")
+        print("       activo y Delta no permite CHECK + Row Filter en la misma tabla.")
+        print("       La evidencia de la fila rechazada quedó en la corrida donde la")
+        print("       tabla NACIÓ con sus reglas (DELTA_VIOLATE_CONSTRAINT_WITH_VALUES).")
+    else:
+        raise
 
 # Regla 4 (CHECK): el ticket promedio de un grupo nunca puede ser negativo
 # (si el total es >= 0, el promedio también; la regla lo declara explícito).
-spark.sql(f"""
-    ALTER TABLE {TABLA_GOLD}
-    ADD CONSTRAINT chk_ticket_promedio_positivo CHECK (ticket_promedio >= 0)
-""")
-print("[OK] Regla 4 aplicada: CHECK ticket_promedio >= 0.")
+try:
+    spark.sql(f"""
+        ALTER TABLE {TABLA_GOLD}
+        ADD CONSTRAINT chk_ticket_promedio_positivo CHECK (ticket_promedio >= 0)
+    """)
+    print("[OK] Regla 4 aplicada: CHECK ticket_promedio >= 0.")
+except Exception as error:
+    if "ROW_LEVEL_SECURITY" in str(error):
+        print("[AVISO] Regla 4 (CHECK) NO re-aplicable por la misma razón (Row Filter activo).")
+    else:
+        raise
 
 # ----------------------------------------------------------------------------
 # SECCIÓN 3 — PRUEBA CONTROLADA: INSERTAR UNA FILA MALA Y CAPTURAR EL ERROR
@@ -118,17 +138,28 @@ print("PRUEBA DE CALIDAD: intento insertar filas MALAS (deben ser RECHAZADAS)")
 print("=" * 78)
 
 # Prueba A: monto total NEGATIVO -> debe violar chk_total_ventas_positivo.
-try:
-    spark.sql(f"""
-        INSERT INTO {TABLA_GOLD}
-        VALUES ('CA', 1, -50.00, 1, -50.00, 1)
-    """)
-    print("ALERTA: la fila mala fue aceptada -> la regla de calidad NO funciona.")
-except Exception as error:
-    # Se imprime el MENSAJE LITERAL de Delta (recortado para pantalla):
-    # [DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint ...
-    print("[EVIDENCIA] Delta RECHAZÓ la fila con monto negativo. Error literal:")
-    print("  " + str(error).split(" at ")[0].strip()[:300])
+# SOLO si los CHECK están activos: si 04 los retiró (Row Filter), la fila
+# pasaría y ENSUCIARÍA gold con un dato imposible. La evidencia de esta
+# prueba quedó capturada en la corrida donde la tabla nació con sus reglas.
+constraints_vivos = [r.key for r in spark.sql(
+    f"SHOW TBLPROPERTIES {TABLA_GOLD}").collect()
+    if r.key.startswith("delta.constraints")]
+if constraints_vivos:
+    try:
+        spark.sql(f"""
+            INSERT INTO {TABLA_GOLD}
+            VALUES ('CA', 1, -50.00, 1, -50.00, 1)
+        """)
+        print("ALERTA: la fila mala fue aceptada -> la regla de calidad NO funciona.")
+    except Exception as error:
+        # Se imprime el MENSAJE LITERAL de Delta (recortado para pantalla):
+        # [DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint ...
+        print("[EVIDENCIA] Delta RECHAZÓ la fila con monto negativo. Error literal:")
+        print("  " + str(error).split(" at ")[0].strip()[:300])
+else:
+    print("[AVISO] Prueba A omitida: los CHECK no están activos (04 los retiró al")
+    print("       activar el Row Filter; Delta no permite ambos en la misma tabla).")
+    print("       La evidencia quedó en la corrida donde la tabla nació con reglas.")
 
 # Prueba B: estado NULO -> debe violar el NOT NULL de la dimensión.
 try:
