@@ -1,0 +1,6 @@
+# Configuración de la Databricks App "retail-gold-app"
+# (archivo de configuración de la app, no del Job del proyecto)
+command:
+  - streamlit
+  - run
+  - app.py
