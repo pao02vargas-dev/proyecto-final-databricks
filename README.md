@@ -39,6 +39,10 @@ Alrededor del flujo:
 * **Volumen de landing propio (`retail_final.bronze.landing`)**: el volumen del Marketplace es de solo lectura; el proyecto copia los CSV a su propia zona de recepción, donde Auto Loader los vigila.
 * **Nombres originales en bronze** (`customers`, `sales`, `sales_orders`): quien ve `bronze.sales_orders` sabe exactamente de qué archivo salió; en silver se renombran a español porque son activos nuevos (limpios y enriquecidos).
 
+**Vista visual del pipeline:**
+
+![Arquitectura de Datos Retail · Databricks Lakehouse Pipeline](img/arquitectura_retail.jpg)
+
 ---
 
 ## Componentes del proyecto y temas opcionales
@@ -260,7 +264,7 @@ El detalle completo, capa por capa, está más abajo en «Decisiones de diseño 
 | ¿De dónde vienen los datos? | `system.access.table_lineage` | tablas fuente/destino como `retail_final.%` |
 | ¿Cómo fueron las corridas? | `system.lakeflow.job_run_timeline` | `run_name LIKE 'Retail Final%'` (ventana 30 días) + `result_state = 'FAILED'` para salud |
 
-*Notas de honestidad:* el log de auditoría tiene latencia de minutos/horas; el linaje y las corridas popularán cuando el Job exista y haya corrido. Las consultas están envueltas en try/except con mensaje claro si alguna system table no está habilitada en el workspace.
+*Notas :* el log de auditoría tiene latencia de minutos/horas; el linaje y las corridas popularán cuando el Job exista y haya corrido. Las consultas están envueltas en try/except con mensaje claro si alguna system table no está habilitada en el workspace.
 
 **Liquid Clustering:**
 
@@ -271,15 +275,6 @@ El detalle completo, capa por capa, está más abajo en «Decisiones de diseño 
 
 ---
 
-### Frases clave para la defensa
-
-* **Bronze:** «El checkpoint de Auto Loader garantiza exactamente una vez: por eso cada lote aparece una sola vez aunque re-ejecute la ingesta.»
-* **Silver:** «TRY_CAST y reglas de negocio: el pipeline no se cae por datos sucios, decide qué hacer con ellos.»
-* **Gold:** «La calidad no depende de que alguien la verifique: es un constraint del motor Delta y rechaza lo malo para siempre.»
-* **Gobernanza:** «La seguridad viaja con la tabla: el SELECT nunca escribió un WHERE de seguridad y aun así solo vio 3 estados.»
-* **Observabilidad:** «El workspace se audita a sí mismo y todo es consultable con SQL, sin herramientas externas.»
-
----
 
 ## Verificado contra el dato real
 
@@ -291,7 +286,7 @@ Los números de la demo no son estimaciones: se validaron contra el dataset real
 
 ---
 
-## Limitaciones y riesgos conocidos (honestidad para la defensa)
+## Limitaciones y riesgos conocidos 
 
 * **Volumen de datos pequeño** (miles de filas): las mejoras de OPTIMIZE/clustering no se notan en milisegundos; el valor demostrado es el MECANISMO y su evidencia, no la ganancia de rendimiento.
 * **`sales.csv` es pequeño** (360 filas) frente a `sales_orders`: la tabla gold de ventas por estado/segmento tiene grupos con pocas filas — correcto para la demo, irrelevante para decisión de negocio real.
