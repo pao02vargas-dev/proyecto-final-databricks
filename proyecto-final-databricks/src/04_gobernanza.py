@@ -14,8 +14,8 @@
 #      define qué estados puede ver el grupo. El Row Filter sobre gold hace
 #      que la tabla "se defienda sola": cada SELECT filtra por estado sin que
 #      el consumidor tenga que acordarse de filtrar.
-#   3. COLUMNA (Column Mask): el PII del cliente (nombre, tax_id, dirección de
-#      envío) se enmascara para todo el que no pertenezca al grupo administrador.
+#   3. COLUMNA (Column Mask): el PII del cliente (nombre, código postal,
+#      dirección de envío) se enmascara para todo el que no pertenezca al grupo administrador.
 #   4. TAGS: las columnas sensibles quedan etiquetadas (pii=true) para que
 #      gobierno/auditoría las encuentre por catálogo, no por memoria.
 #
@@ -135,14 +135,14 @@ print(f"ANTES del filtro: {estados_antes['estados_visibles']} estados visibles, 
 #   a) los estados del mapa de acceso (quién ve qué), o
 #   b) TODO, si quien consulta pertenece al grupo administrador.
 spark.sql(f"""
-    CREATE OR REPLACE FUNCTION {GOVERNANCE}.filtro_acceso_por_estado(estado STRING)
+    CREATE OR REPLACE FUNCTION {GOVERNANCE}.filtro_acceso_por_estado(estado_consulta STRING)
     RETURN (
         is_account_group_member('{GRUPO_ADMIN}')
         OR EXISTS (
             SELECT 1
             FROM {GOVERNANCE}.mapa_acceso_estado m
             WHERE m.grupo = '{GRUPO_LECTURA}'
-              AND m.estado = estado
+              AND m.estado = estado_consulta
         )
     )
 """)
@@ -159,13 +159,24 @@ spark.sql(f"""
 """)
 print("[OK] Función de máscara creada (columna por columna, según grupo).")
 
-# 3.4 APLICAR el Row Filter a la tabla gold (sobre la columna estado) y las
-# máscaras a las columnas con PII de silver.clientes. A partir de aquí la
-# SEGURIDAD viaja CON LA TABLA (quien consulta no puede quitarla).
+# 3.4 APLICAR el Row Filter a la tabla gold (sobre la columna estado).
+# LIMITACIÓN DE LA PLATAFORMA (aprendida en la práctica, tema de examen):
+# Delta NO permite mantener CHECK constraints y Row Filter en la MISMA tabla:
+# aplicar uno con el otro presente falla con ROW_LEVEL_SECURITY_FEATURE_NOT_
+# SUPPORTED. La solución del proyecto: gold NACE con sus constraints en
+# 03_gold (ahí queda demostrada la fila rechazada); antes de activar la
+# seguridad de fila se retiran los CHECK.
+for constraint in ("chk_total_ventas_positivo", "chk_ticket_promedio_positivo"):
+    try:
+        spark.sql(f"ALTER TABLE {TABLA_GOLD} DROP CONSTRAINT {constraint}")
+        print(f"[OK] CHECK {constraint} retirado (requerido para el Row Filter).")
+    except Exception as error:
+        print(f"[AVISO] {constraint}: " + str(error).split(" at ")[0][:150])
+
 spark.sql(f"ALTER TABLE {TABLA_GOLD} SET ROW FILTER {GOVERNANCE}.filtro_acceso_por_estado ON (estado)")
 print(f"[OK] Row Filter aplicado a {TABLA_GOLD}.")
 
-for columna_pii in ("customer_name", "tax_id", "ship_to_address"):
+for columna_pii in ("customer_name", "postcode", "ship_to_address"):
     spark.sql(f"""
         ALTER TABLE {TABLA_CLIENTES}
         ALTER COLUMN {columna_pii} SET MASK {GOVERNANCE}.enmascarar_pii
@@ -185,7 +196,7 @@ print("-> La tabla se defendió sola: el SELECT no escribió ningún WHERE de se
 # 3.6 EVIDENCIA DE LA MÁSCARA: el PII se lee enmascarado (salvo para admin).
 print("\n--- EVIDENCIA: PII enmascarado en silver.clientes (muestra) ---")
 spark.sql(f"""
-    SELECT customer_id, customer_name, tax_id, ship_to_address, state
+    SELECT customer_id, customer_name, postcode, ship_to_address, state
     FROM {TABLA_CLIENTES}
     LIMIT 5
 """).show(truncate=False)
@@ -204,7 +215,7 @@ print("=" * 78)
 
 tags_columnas = {
     "customer_name": "('pii' = 'true', 'sensibilidad' = 'media')",
-    "tax_id": "('pii' = 'true', 'sensibilidad' = 'alta')",
+    "postcode": "('pii' = 'true', 'sensibilidad' = 'alta')",
     "ship_to_address": "('pii' = 'true', 'sensibilidad' = 'alta')",
 }
 for columna, tags in tags_columnas.items():
@@ -220,17 +231,17 @@ print("[OK] Tags de tabla aplicados a silver.clientes y a la tabla gold.")
 # a leer los datos).
 print("\n--- EVIDENCIA: TAGS de COLUMNA registrados en el catálogo ---")
 spark.sql(f"""
-    SELECT table_schema, table_name, column_name, tag_name, tag_value
+    SELECT schema_name, table_name, column_name, tag_name, tag_value
     FROM {CATALOGO}.information_schema.column_tags
-    WHERE table_schema IN ('silver', 'gold')
+    WHERE schema_name IN ('silver', 'gold')
     ORDER BY table_name, column_name, tag_name
 """).show(truncate=False)
 
 print("--- EVIDENCIA: TAGS de TABLA registrados en el catálogo ---")
 spark.sql(f"""
-    SELECT table_schema, table_name, tag_name, tag_value
+    SELECT schema_name, table_name, tag_name, tag_value
     FROM {CATALOGO}.information_schema.table_tags
-    WHERE table_schema IN ('silver', 'gold')
+    WHERE schema_name IN ('silver', 'gold')
     ORDER BY table_name, tag_name
 """).show(truncate=False)
 
@@ -240,6 +251,6 @@ spark.sql(f"""
 # Si durante la presentación se necesita mostrar la tabla gold SIN filtro:
 #   spark.sql(f"ALTER TABLE {TABLA_GOLD} DROP ROW FILTER;")
 # Para quitar una máscara de columna:
-#   spark.sql(f"ALTER TABLE {TABLA_CLIENTES} ALTER COLUMN tax_id UNSET MASK;")
+#   spark.sql(f"ALTER TABLE {TABLA_CLIENTES} ALTER COLUMN postcode UNSET MASK;")
 # Y recordatorio: un CREATE OR REPLACE de 02/03 re-crea las tablas y borra
 # filtros/máscaras: re-ejecutar este archivo tras cada re-despliegue del Job.
