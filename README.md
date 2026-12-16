@@ -113,12 +113,78 @@ retail_final/
 
 **Para repetir la demo desde cero:** en un notebook, importar y llamar `reiniciar_demostracion()` de `01_bronze.py` (limpia lotes cargados, checkpoints, esquemas y tablas bronze).
 
-**Antes de programar el Job diario:** cambiar `EJECUTAR_PRUEBA_DEMO = False` en `01_bronze.py` (detallado en la sección «C2 — Orquestación» más abajo).
+**Sobre la bandera `EJECUTAR_PRUEBA_DEMO`:** puede quedarse en `True` incluso con el Job programado. Verificado en las corridas reales: re-ejecutar la tarea re-copia los lotes con nueva fecha de modificación, pero el checkpoint de Auto Loader registra los archivos por RUTA, así que NO los re-ingiere (bronze se mantuvo en 4,074 filas tras dos corridas del Job). Para producción se recomienda `False` por eficiencia: la tarea diaria solo procesa lo pendiente (detallado en la sección «C2 — Orquestación»).
 
 ## Cómo ejecutar los archivos
 
 * **Desde un notebook:** `%run /Workspace/Users/pao02.vargas@gmail.com/retail_final/src/01_bronze.py` (idéntico para los demás), o abrir cada archivo y usar Run all.
 * **Como Job (C2):** tareas tipo *Python script* apuntando a cada archivo, con dependencias 01 → 02 → 03, reintentos y disparador diario. Configuración exacta en la sección «C2 — Orquestación» más abajo.
+
+---
+
+## Evidencia en imágenes (capturas de las corridas reales)
+
+> En los notebooks, la evidencia es la salida de una celda; las capturas de pantalla viven aquí, en el README. Cada imagen proviene de una corrida real del proyecto (diciembre 2026) y sigue el orden del guion de presentación.
+
+### V1 — Ingesta incremental (Auto Loader)
+
+![Evidencia V1: cada lote aparece exactamente una vez](img/evidencia_01_ingesta_incremental.png)
+
+*Notebook `01_bronze.py`, PASO 4: `sales_orders` con 2,037 + 2,037 = 4,074 filas — cada lote aparece exactamente una vez. Es la garantía del checkpoint de Auto Loader.*
+
+### V2 — Limpieza en silver
+
+![Evidencia V2: antes vs después de la limpieza](img/evidencia_02_limpieza_silver.png)
+
+*Notebook `02_silver.py`: clientes 28,813 → 28,670 · ventas 360 → 300 · órdenes 4,074 → 3,955. Cada número es rastreable a una regla escrita en el código.*
+
+### C1 — Calidad: la fila rechazada
+
+![Evidencia C1: Delta rechaza la fila con total negativo](img/evidencia_03_fila_rechazada.png)
+
+*Notebook `03_gold.py`: el motor rechaza el INSERT con `DELTA_VIOLATE_CONSTRAINT_WITH_VALUES` y la verificación muestra que la tabla quedó intacta.*
+
+### C2 — El Job y sus corridas
+
+![Evidencia C2: historial de corridas del Job](img/evidencia_04_job_runs.png)
+
+*UI del Lakeflow Job: la corrida #1 con fallo en `03_gold`, reintento automático y reparación (ERROR → SUCCEEDED), y la corrida #2 SUCCEEDED.*
+
+### C3 — Row Filter: la tabla se defiende sola
+
+![Evidencia C3: Row Filter](img/evidencia_05_row_filter.png)
+
+*Notebook `04_gobernanza.py`: un SELECT sin ningún WHERE devuelve solo los estados permitidos (6 filas de 20 grupos).*
+
+### C3 — PII enmascarado
+
+![Evidencia C3: column mask sobre el PII](img/evidencia_06_pii_enmascarado.png)
+
+*`***ENMASCARADO***` en `customer_name`, `postcode` y `ship_to_address` para quien no pertenece al grupo administrador.*
+
+### C3 — Grants y tags
+
+![Evidencia C3: grants y tags](img/evidencia_07_gobernanza_tags_grants.png)
+
+*`SHOW GRANTS` (grupo `analistas_retail` + service principal de la app) y los tags de gobernanza registrados en `information_schema`.*
+
+### C5 — Observabilidad
+
+![Evidencia C5: linaje y corridas del Job](img/evidencia_08_observabilidad.png)
+
+*Notebook `05_observabilidad.py`: linaje bronze → silver → gold (`system.access.table_lineage`) y las corridas del Job (`system.lakeflow.job_run_timeline`).*
+
+### C5 — Liquid Clustering
+
+![Evidencia C5: clustering y historia de la tabla](img/evidencia_09_clustering.png)
+
+*`clusteringColumns = [customer_id]` (DESCRIBE DETAIL) y la historia de versiones de la tabla (DESCRIBE HISTORY: CREATE → STREAMING UPDATE × 2 → CLUSTER BY → OPTIMIZE × 2 → LIQUID TAGGING).*
+
+### Consumo — la app en vivo
+
+![Evidencia app: panel sobre gold](img/evidencia_10_app.png)
+
+*`retail-gold-app` consultando gold con su propio service principal: 6 grupos, estados CA y NY, $325,761 — el Row Filter también aplica a la app.*
 
 ---
 
@@ -194,10 +260,11 @@ El detalle completo, capa por capa, está más abajo en «Decisiones de diseño 
   * `CHECK (total_ventas >= 0)` — un monto negativo es imposible en ventas.
   * `CHECK (ticket_promedio >= 0)` — el promedio tampoco puede ser negativo.
 * **Prueba controlada con try/except:** intenta insertar una fila con monto negativo y otra con estado nulo, captura el ERROR LITERAL de Delta (p. ej. `DELTA_VIOLATE_CONSTRAINT_WITH_VALUES`) y verifica que la tabla quedó intacta. El try/except es para que la PRUEBA no detenga el notebook, no para ocultar el error.
+* **Limitación de plataforma descubierta en la práctica:** Delta NO permite mantener CHECK constraints y un Row Filter en la MISMA tabla (`ROW_LEVEL_SECURITY_CHECK_CONSTRAINT_UNSUPPORTED`, verificado en ambos órdenes). Decisión: la tabla gold NACE con sus constraints en `03_gold.py` — donde queda capturada la evidencia de la fila rechazada — y `04_gobernanza.py` retira los CHECK al activar la seguridad de fila (las reglas NOT NULL sí coexisten con el filtro y permanecen). Cada script tolera ambos estados con try/except explicativos, de modo que el pipeline completo puede coexistir.
 
 ### C2 — Orquestación con Lakeflow Job (configurado en la interfaz)
 
-> **Importante antes de programar el Job:** en `src/01_bronze.py` cambiar la constante `EJECUTAR_PRUEBA_DEMO = False`. Con `True`, la tarea volvería a copiar los lotes de prueba y Auto Loader los re-ingresaría (la re-copia cambia la fecha de modificación del archivo y lo vuelve «nuevo»). Con `False`, la tarea solo procesa archivos realmente pendientes.
+> **Sobre `EJECUTAR_PRUEBA_DEMO` en el Job:** verificado en las corridas reales. Con `True`, la tarea re-copia los lotes de prueba, pero el checkpoint de Auto Loader registra los archivos por RUTA: un archivo re-copiado en la misma ruta NO se re-ingiere (bronze se mantuvo en 4,074 filas tras dos corridas del Job con la bandera en `True`). La recomendación de `False` para producción es de eficiencia (la tarea diaria solo procesa lo pendiente), no de corrección.
 
 **Creación del Job** (interfaz de Databricks, sin YAML):
 
