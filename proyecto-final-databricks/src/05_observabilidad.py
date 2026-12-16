@@ -108,33 +108,35 @@ except Exception as error:
 # A3 — CORRIDAS DEL JOB: ¿cómo fue cada ejecución? (job_run_timeline)
 # ----------------------------------------------------------------------------
 # Muestra el estado (result_state) y los tiempos de cada corrida del Lakeflow
-# Job del proyecto (configurado según DECISIONES_TECNICAS.md, con nombre que
-# empieza por "Retail Final»). POPULARÁ cuando el Job exista y haya corrido al
-# menos una vez; hasta entonces devuelve 0 filas (y está bien: es honesto).
+# Job del proyecto (job_id 583546273937604, configurado en la UI como se
+# documenta en el README). IMPORTANTE: en job_run_timeline las filas traen
+# run_name = NULL (registra PERIODOS por job_id), así que el filtro correcto
+# es por job_id, NO por nombre. Cada corrida puede aparecer en varios
+# estados (la historia completa: p. ej. ERROR -> SUCCEEDED tras un repair).
 # El filtro por result_state='FAILED' en la segunda consulta es la "salud" del
 # pipeline: si aparece, algo hay que revisar.
 print("\n" + "=" * 78)
 print("A3. Corridas del Job del proyecto (system.lakeflow.job_run_timeline)")
 print("=" * 78)
-spark.sql(f"""
-    SELECT run_name            AS corrida,
-           result_state        AS estado_final,
-           period_start_time   AS inicio,
-           period_end_time     AS fin
+spark.sql("""
+    SELECT run_id             AS corrida,
+           result_state       AS estado_final,
+           period_start_time  AS inicio,
+           period_end_time    AS fin
     FROM system.lakeflow.job_run_timeline
     WHERE period_start_time >= current_date() - INTERVAL 30 DAY
-      AND run_name LIKE 'Retail Final%'
-    ORDER BY period_start_time DESC
+      AND job_id = 583546273937604
+    ORDER BY period_start_time DESC, result_state
     LIMIT 15
 """).show(truncate=False)
 
 print("--- ¿Hubo corridas fallidas del proyecto en los últimos 30 días? ---")
-spark.sql(f"""
-    SELECT run_name AS corrida, result_state AS estado_final,
+spark.sql("""
+    SELECT run_id AS corrida, result_state AS estado_final,
            period_start_time AS inicio
     FROM system.lakeflow.job_run_timeline
     WHERE period_start_time >= current_date() - INTERVAL 30 DAY
-      AND run_name LIKE 'Retail Final%'
+      AND job_id = 583546273937604
       AND result_state = 'FAILED'
     ORDER BY period_start_time DESC
 """).show(truncate=False)
