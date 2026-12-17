@@ -1,0 +1,25 @@
+# Declarative Automation Bundle (DAB) — Proyecto Final Retail Medallion
+#
+# Comandos (ejecutar desde esta carpeta):
+#   databricks bundle validate -t dev   # validar configuración
+#   databricks bundle deploy  -t dev   # desplegar el job al workspace
+#   databricks bundle run      retail_final_pipeline -t dev   # ejecutar una corrida
+
+bundle:
+  name: retail_final
+
+include:
+  - resources/*.yml
+
+targets:
+
+  # Target de desarrollo (default): prefija los nombres con [dev <usuario>]
+  dev:
+    default: true
+    mode: development
+
+  # Target de producción: nombres finales, sin prefijo
+  prod:
+    mode: production
+    workspace:
+      root_path: /Workspace/Users/pao02.vargas@gmail.com/.bundle/${bundle.name}/prod

@@ -1,0 +1,57 @@
+# Job "Retail Final — Pipeline Medallion"
+# Réplica del job 583546273937604 (creado en UI) como código:
+# 01_bronze → 02_silver → 03_gold, serverless (environment client 2),
+# cron 6 AM America/Costa_Rica, email on_failure, reintentos 2/1/1.
+
+resources:
+  jobs:
+    retail_final_pipeline:
+      name: Retail Final — Pipeline Medallion
+
+      schedule:
+        quartz_cron_expression: "0 0 6 * * ?"
+        timezone_id: America/Costa_Rica
+        pause_status: UNPAUSED
+
+      email_notifications:
+        on_failure:
+          - pao02.vargas@gmail.com
+
+      max_concurrent_runs: 1
+      queue:
+        enabled: true
+
+      tasks:
+        - task_key: 01_bronze
+          spark_python_task:
+            python_file: ../src/01_bronze.py
+          environment_key: default
+          max_retries: 2
+          min_retry_interval_millis: 0
+          retry_on_timeout: false
+
+        - task_key: 02_silver
+          depends_on:
+            - task_key: 01_bronze
+          spark_python_task:
+            python_file: ../src/02_silver.py
+          environment_key: default
+          max_retries: 1
+          min_retry_interval_millis: 0
+          retry_on_timeout: false
+
+        - task_key: 03_gold
+          depends_on:
+            - task_key: 02_silver
+          spark_python_task:
+            python_file: ../src/03_gold.py
+          environment_key: default
+          max_retries: 1
+          min_retry_interval_millis: 0
+          retry_on_timeout: false
+
+      # Entorno serverless requerido para spark_python_task sin cluster
+      environments:
+        - environment_key: default
+          spec:
+            client: "2"
